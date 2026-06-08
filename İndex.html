@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Gemini Canlı Ön İzleme 3D Oyun</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #111;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: sans-serif;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Gelişmiş Joystick Tasarımı */
+        #joystick-zone {
+            position: absolute;
+            bottom: 50px;
+            left: 50px;
+            width: 130px;
+            height: 130px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+            touch-action: none;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            z-index: 10;
+        }
+        #joystick-stick {
+            width: 55px;
+            height: 55px;
+            background: radial-gradient(circle, rgba(255,255,255,0.9) 0%, rgba(200,200,200,0.7) 100%);
+            border-radius: 50%;
+            position: absolute;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+        }
+        /* Üst Bilgi Paneli */
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.6);
+            color: #fff;
+            padding: 10px 20px;
+            border-radius: 20px;
+            font-size: 14px;
+            text-align: center;
+            pointer-events: none;
+            border: 1px solid rgba(255,255,255,0.1);
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            z-index: 10;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <strong>Mobil:</strong> Sol alt joystick ile yürü, ekranı kaydırarak etrafa bak.<br>
+        <strong>PC:</strong> WASD veya Yön Tuşları ile hareket et.
+    </div>
+
+    <div id="joystick-zone">
+        <div id="joystick-stick"></div>
+    </div>
+
+    <script>
+        // --- SAHNE VE KAMERA ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a1a2e); // Gece gökyüzü teması
+        scene.fog = new THREE.FogExp2(0x1a1a2e, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // --- IŞIKLANDIRMA ---
+        const ambientLight = new THREE.AmbientLight(0x404040, 1.5);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0x00a8ff, 1.0); // Neon mavi ışık
+        dirLight.position.set(30, 50, 20);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        // --- DÜNYA TASARIMI (Grid Zemin ve Renkli Sütunlar) ---
+        const floorGeo = new THREE.PlaneGeometry(200, 200);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x16213e, roughness: 0.8 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        // Grid (Izgara) Çizgileri
+        const grid = new THREE.GridHelper(200, 50, 0x0f3460, 0x0f3460);
+        grid.position.y = 0.01; 
+        scene.add(grid);
+
+        // Etraftaki Neon Engeller
+        const boxGeo = new THREE.BoxGeometry(3, 6, 3);
+        for(let i = 0; i < 40; i++) {
+            const colors = [0xe94560, 0x00a8ff, 0xff007f, 0x22a6b3];
+            const randomColor = colors[Math.floor(Math.random() * colors.length)];
+            const boxMat = new THREE.MeshStandardMaterial({ color: randomColor, roughness: 0.2, metalness: 0.5 });
+            const box = new THREE.Mesh(boxGeo, boxMat);
+            
+            box.position.set((Math.random() - 0.5) * 120, 3, (Math.random() - 0.5) * 120);
+            box.castShadow = true;
+            box.receiveShadow = true;
+            scene.add(box);
+        }
+
+        // Oyuncu başlangıç yüksekliği (Göz hizası)
+        camera.position.set(0, 1.8, 5);
+
+        // --- HAREKET DEĞİŞKENLERİ ---
+        const moveState = { forward: 0, right: 0 };
+        const moveSpeed = 0.2;
+        
+        let lon = 0, lat = 0;
+        let phi = 0, theta = 0;
+        const target = new THREE.Vector3();
+
+        // PC Klavye Kontrolü
+        const keys = { KeyW: false, KeyS: false, KeyA: false, KeyD: false, ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
+        window.addEventListener('keydown', (e) => { if(e.code in keys) keys[e.code] = true; });
+        window.addEventListener('keyup', (e) => { if(e.code in keys) keys[e.code] = false; });
+
+        function updateKeyboard() {
+            moveState.forward = 0;
+            moveState.right = 0;
+            if (keys.KeyW || keys.ArrowUp) moveState.forward = 1;
+            if (keys.KeyS || keys.ArrowDown) moveState.forward = -1;
+            if (keys.KeyA || keys.ArrowLeft) moveState.right = -1;
+            if (keys.KeyD || keys.ArrowRight) moveState.right = 1;
+        }
+
+        // --- MOBİL DOKUNMATİK KONTROLLER ---
+        // 1. Ekranı Kaydırarak Etrafa Bakma
+        let touchStart = { x: 0, y: 0 };
+        let isMovingCamera = false;
+
+        window.addEventListener('touchstart', (e) => {
+            if (!document.getElementById('joystick-zone').contains(e.target)) {
+                isMovingCamera = true;
+                touchStart.x = e.touches[0].clientX;
+                touchStart.y = e.touches[0].clientY;
+            }
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (!isMovingCamera) return;
+            const deltaX = (e.touches[0].clientX - touchStart.x) * 0.15;
+            const deltaY = (e.touches[0].clientY - touchStart.y) * 0.15;
+
+            lon -= deltaX;
+            lat += deltaY;
+            lat = Math.max(-85, Math.min(85, lat));
+
+            touchStart.x = e.touches[0].clientX;
+            touchStart.y = e.touches[0].clientY;
+        }, { passive: true });
+
+        window.addEventListener('touchend', () => { isMovingCamera = false; });
+
+        // 2. Sanal Joystick (Yürüme)
+        const joystickZone = document.getElementById('joystick-zone');
+        const joystickStick = document.getElementById('joystick-stick');
+        let joystickActive = false;
+        let joystickCenter = { x: 0, y: 0 };
+
+        joystickZone.addEventListener('touchstart', (e) => {
+            joystickActive = true;
+            const rect = joystickZone.getBoundingClientRect();
+            joystickCenter.x = rect.left + rect.width / 2;
+            joystickCenter.y = rect.top + rect.height / 2;
+        }, { passive: true });
+
+        joystickZone.addEventListener('touchmove', (e) => {
+            if (!joystickActive) return;
+            const touch = e.touches[0];
+            
+            let dirX = touch.clientX - joystickCenter.x;
+            let dirY = touch.clientY - joystickCenter.y;
+            const distance = Math.sqrt(dirX * dirX + dirY * dirY);
+            const maxRadius = 45;
+
+            if (distance > maxRadius) {
+                dirX = (dirX / distance) * maxRadius;
+                dirY = (dirY / distance) * maxRadius;
+            }
+
+            joystickStick.style.transform = `translate(${dirX}px, ${dirY}px)`;
+
+            moveState.right = dirX / maxRadius;
+            moveState.forward = -(dirY / maxRadius);
+        }, { passive: true });
+
+        joystickZone.addEventListener('touchend', () => {
+            joystickActive = false;
+            joystickStick.style.transform = `translate(0px, 0px)`;
+            moveState.forward = 0;
+            moveState.right = 0;
+        });
+
+        // --- OYUN DÖNGÜSÜ ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (!joystickActive) updateKeyboard();
+
+            // Kamera Yönünü Hesaplama
+            phi = THREE.MathUtils.degToRad(90 - lat);
+            theta = THREE.MathUtils.degToRad(lon);
+
+            target.x = camera.position.x + Math.sin(phi) * Math.sin(theta);
+            target.y = camera.position.y + Math.cos(phi);
+            target.z = camera.position.z + Math.sin(phi) * Math.cos(theta);
+            camera.lookAt(target);
+
+            // Bakılan Yöne Göre Hareket Vektörleri
+            const forwardVector = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            forwardVector.y = 0; 
+            forwardVector.normalize();
+
+            const rightVector = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            rightVector.y = 0;
+            rightVector.normalize();
+
+            // Pozisyonu Güncelle
+            camera.position.addScaledVector(forwardVector, moveState.forward * moveSpeed);
+            camera.position.addScaledVector(rightVector, moveState.right * moveSpeed);
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
